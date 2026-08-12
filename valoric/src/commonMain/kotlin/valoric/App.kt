@@ -1,19 +1,18 @@
 package valoric
 
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import valoric.sample.SampleApp
+import valoric.ui.theme.ValoricTheme
+import valoric.ui.workspace.Workspace
 
 @Composable
 fun ValoricApp() {
-    MaterialTheme {
+    ValoricTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
-            Text("valoric kernel online", Modifier.padding(24.dp))
+            Workspace(SampleApp.build())
         }
     }
 }

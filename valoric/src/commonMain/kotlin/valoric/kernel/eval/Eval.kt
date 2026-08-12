@@ -23,6 +23,8 @@ class Eval(val app: Ir.App) {
         eval(expr)
     }
 
+    fun evaluateCell(cell: CellId): Val = resolve(cell)
+
     fun eval(expr: Expr): Val = when (expr) {
         is Expr.XLit -> expr.v
         is Expr.XCell -> resolve(expr.id)
