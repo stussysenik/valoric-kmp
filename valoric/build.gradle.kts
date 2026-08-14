@@ -11,6 +11,18 @@ kotlin {
             commonWebpackConfig {
                 outputFileName = "valoric.js"
             }
+            // Run tests under Node instead of Karma/ChromeHeadless so they execute
+            // in any environment (CI, machines without a browser installed).
+            testTask {
+                useKarma {
+                    useChromeHeadless()
+                }
+            }
+        }
+        nodejs {
+            testTask {
+                useMocha()
+            }
         }
         binaries.executable()
     }

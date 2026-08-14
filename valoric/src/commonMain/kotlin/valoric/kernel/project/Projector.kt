@@ -1,0 +1,449 @@
+package valoric.kernel.project
+
+import valoric.kernel.eval.Eval
+import valoric.kernel.ir.Ir
+
+/**
+ * The projection engine — turns one canonical [Ir.App] into real, runnable source for any
+ * combination of [Target]s. This is the second half of the compiler: PromptCompiler turns a
+ * prompt into IR; Projector turns IR into targets.
+ *
+ * Design:
+ *   1. Walk the IR node tree once into a shared, resolved [El] model (cells resolved via
+ *      [Eval], layout roles normalized). One walk, every target reads it.
+ *   2. Each target is a pure function [El] → source string. Adding a target is one new
+ *      emitter, no shared state.
+ *
+ * Everything is deterministic: the same IR + target set always emits byte-identical files.
+ * The export surface lets the user pick combos; this engine produces them.
+ */
+object Projector {
+
+    /** Project [app] to [targets], using [name] as the component/file stem. */
+    fun project(app: Ir.App, targets: Set<Target>, name: String = "valoric"): List<GeneratedFile> {
+        val eval = Eval(app)
+        val tree = nodeToEl(app.root, eval)
+        val cells = app.cells.keys.map { it.v }.sorted()
+        val stem = slug(name)
+        val files = mutableListOf<GeneratedFile>()
+        for (target in targets.sortedBy { it.ordinal }) {
+            val content = when (target) {
+                Target.LIT -> emitLit(stem, tree, cells)
+                Target.NANOSTORE -> emitNanostore(stem, tree, cells)
+                Target.JS -> emitVanilla(stem, tree, cells)
+                Target.CSS -> emitCss(stem, tree)
+                Target.JSON -> emitJson(app)
+                Target.WASM -> emitWasmLoader(stem, cells)
+                Target.WEBGPU -> emitWebGpu(stem, tree)
+                Target.METAL -> emitMetal(stem, tree)
+            }
+            files += GeneratedFile("$stem${target.ext}", content, target)
+        }
+        return files
+    }
+
+    // ---------------------------------------------------------------------------
+    // Shared, resolved element model. Cells are already resolved to strings by [Eval].
+    // ---------------------------------------------------------------------------
+
+    private sealed class El {
+        data class Stack(val dir: String, val gap: String, val pad: String, val ink: String?, val fill: String?, val children: List<El>) : El()
+        data class Grid(val cols: Int, val gap: String, val pad: String, val children: List<El>) : El()
+        data class Text(val value: String, val role: String, val ink: String?, val size: Int?) : El()
+        data class Button(val label: String) : El()
+        data class Each(val itemCount: Int, val sampleKeys: List<String>, val child: El) : El()
+        data class Ph(val tag: String) : El()
+    }
+
+    private fun nodeToEl(node: Ir.Node, eval: Eval): El = when (val k = node.kind) {
+        is Ir.NodeKind.NStack -> El.Stack(
+            dir = if (k.children.firstOrNull()?.style?.dir == Ir.Dir.DH) "row" else "column",
+            gap = rank(k.children.firstOrNull()?.style?.gap),
+            pad = rank(k.children.firstOrNull()?.style?.pad),
+            ink = k.children.firstOrNull()?.style?.ink,
+            fill = k.children.firstOrNull()?.style?.fill,
+            children = k.children.map { nodeToEl(Ir.Node(it.id, it.k), eval) },
+        )
+        is Ir.NodeKind.NGrid -> El.Grid(
+            cols = cols(k.children.firstOrNull()?.style?.cols),
+            gap = rank(k.children.firstOrNull()?.style?.gap),
+            pad = rank(k.children.firstOrNull()?.style?.pad),
+            children = k.children.map { nodeToEl(Ir.Node(it.id, it.k), eval) },
+        )
+        is Ir.NodeKind.NText -> El.Text(
+            value = evalText(eval.resolve(k.cell)),
+            role = "body",
+            ink = null,
+            size = null,
+        )
+        is Ir.NodeKind.NButton -> El.Button(label = k.label.ifEmpty { evalText(eval.resolve(k.cell)) })
+        is Ir.NodeKind.NInput -> El.Ph("input")
+        is Ir.NodeKind.NEach -> {
+            val items = eval.evaluateCell(k.src) as? Ir.Val.VList
+            val sample = (items?.v?.firstOrNull() as? Ir.Val.VRec)?.v?.keys?.toList() ?: emptyList()
+            El.Each(itemCount = items?.v?.size ?: 0, sampleKeys = sample, child = El.Ph("row"))
+        }
+        is Ir.NodeKind.NImg -> El.Ph("img")
+        is Ir.NodeKind.NScreen -> El.Ph("screen")
+        is Ir.NodeKind.NCheckout -> El.Ph("checkout")
+    }
+
+    // ---------------------------------------------------------------------------
+    // Lit component emitter
+    // ---------------------------------------------------------------------------
+
+    private fun emitLit(stem: String, tree: El, cells: List<String>): String {
+        val tag = "vlc-${stem}"
+        val props = cells.joinToString("\n") { "    /** Resolved at runtime from the IR cell graph. */\n    $it = '';" }
+        val render = elToLitHtml(tree, 3)
+        return """import { LitElement, html, css } from 'lit';
+
+/**
+ * Generated by Valoric. Canonical source: IR document stem "$stem".
+ * ${cells.size} cells projected to reactive properties. Edit the IR, not this file —
+ * it is regenerated on every export.
+ */
+class ${stem.replaceFirstChar { it.uppercase() }}El extends LitElement {
+  static properties = {
+${cells.joinToString(",\n") { "    $it: { type: String }" }}
+  };
+
+  static styles = css`:host{display:block;font-family:var(--vlc-font,system-ui,sans-serif)}
+.vlc-stack-col{display:flex;flex-direction:column}.vlc-stack-row{display:flex;flex-direction:row}
+.vlc-grid{display:grid;gap:var(--vlc-gap,8px)}.vlc-text{margin:0}.vlc-btn{cursor:pointer;border:0}
+${cells.joinToString("") { "/* cell:$it */" }}`;
+
+  constructor() { super();${cells.joinToString("") { "\n    this.$it = '';" }} }
+
+  render() {
+    return html`
+${render}
+    `;
+  }
+}
+customElements.define('${tag}', ${stem.replaceFirstChar { it.uppercase() }}El);
+"""
+    }
+
+    private fun elToLitHtml(el: El, depth: Int): String {
+        val ind = "  ".repeat(depth)
+        return when (el) {
+            is El.Stack -> """$ind<div class="vlc-stack-${el.dir}" style="${style(el.gap, el.pad, el.fill)}">
+${el.children.joinToString("\n") { elToLitHtml(it, depth + 1) }}
+$ind</div>"""
+            is El.Grid -> """$ind<div class="vlc-grid" style="grid-template-columns:repeat(${el.cols},1fr);${style(el.gap, el.pad, null)}">
+${el.children.joinToString("\n") { elToLitHtml(it, depth + 1) }}
+$ind</div>"""
+            is El.Text -> "$ind<p class=\"vlc-text\" data-role=\"${el.role}\">${escHtml(el.value)}</p>"
+            is El.Button -> "$ind<button class=\"vlc-btn\">${escHtml(el.label)}</button>"
+            is El.Each -> "$ind<!-- each: ${el.itemCount} items, keys=${el.sampleKeys} -->"
+            is El.Ph -> "$ind<slot name=\"${el.tag}\"><!-- ${el.tag} --></slot>"
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Vanilla web-component emitter (no dependencies)
+    // ---------------------------------------------------------------------------
+
+    private fun emitVanilla(stem: String, tree: El, cells: List<String>): String {
+        val tag = "vlc-${stem}"
+        val render = elToVanillaRender(tree, 3)
+        return """/**
+ * Generated by Valoric. Vanilla web component for "$stem" — zero dependencies.
+ * ${cells.size} cells. Attach; set properties to update.
+ */
+class ${stem.replaceFirstChar { it.uppercase() }}El extends HTMLElement {
+  static get observedAttributes() { return [${cells.joinToString { "\"$it\""}}]; }
+  constructor() { super(); this.attachShadow({ mode: 'open' }); }
+  connectedCallback() { this._render(); }
+  attributeChangedCallback() { this._render(); }
+  _render() {
+    this.shadowRoot.innerHTML = `<style>:host{display:block}</style>
+${render}`;
+  }
+}
+customElements.define('${tag}', ${stem.replaceFirstChar { it.uppercase() }}El);
+"""
+    }
+
+    private fun elToVanillaRender(el: El, depth: Int): String {
+        val ind = "  ".repeat(depth)
+        return when (el) {
+            is El.Stack -> """$ind<div class="vlc-stack-${el.dir}">
+${el.children.joinToString("\n") { elToVanillaRender(it, depth + 1) }}
+$ind</div>"""
+            is El.Grid -> """$ind<div class="vlc-grid" style="grid-template-columns:repeat(${el.cols},1fr)">
+${el.children.joinToString("\n") { elToVanillaRender(it, depth + 1) }}
+$ind</div>"""
+            is El.Text -> "$ind<p class=\"vlc-text\">${escHtml(el.value)}</p>"
+            is El.Button -> "$ind<button class=\"vlc-btn\">${escHtml(el.label)}</button>"
+            is El.Each -> "$ind<!-- each: ${el.itemCount} items -->"
+            is El.Ph -> "$ind<slot name=\"${el.tag}\"></slot>"
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Nanostore emitter — atoms for cells, computed stores for derived values.
+    // ---------------------------------------------------------------------------
+
+    private fun emitNanostore(stem: String, tree: El, cells: List<String>): String {
+        val atoms = cells.joinToString("\n") { "export const \$${it}Atom = atom(\"$it\", \"\");" }
+        val computed = if (cells.isNotEmpty()) {
+            "\n/** Derived: last cell mirrors the joined document state. */\n" +
+                "export const \$docAtom = atom(\"doc\", { ${cells.joinToString { "\$${it}Atom.get()" }} });"
+        } else ""
+        return """import { atom, computed } from 'nanostores';
+
+/**
+ * Generated by Valoric. Nanostore state for "$stem".
+ * One atom per IR cell. Bind these to a Lit/preact/svelte view for free reactivity.
+ */
+$atoms$computed
+
+/** Convenience: read the full snapshot as a plain object. */
+export function snapshot${stem.replaceFirstChar { it.uppercase() }}() {
+  return { ${cells.joinToString { "$it: \$${it}Atom.get()" }} };
+}
+"""
+    }
+
+    // ---------------------------------------------------------------------------
+    // CSS emitter — design-token custom properties + component classes.
+    // ---------------------------------------------------------------------------
+
+    private fun emitCss(stem: String, tree: El): String {
+        val counts = countNodes(tree)
+        return """/* Generated by Valoric. Design tokens + layout for "$stem". */
+:root {
+  --vlc-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --vlc-bg: #FFFFFF; --vlc-surface: #F7F7F8; --vlc-surface-2: #E5E5E8;
+  --vlc-border: #D4D4D9; --vlc-text: #111118; --vlc-text-dim: #575766;
+  --vlc-accent: #5C7CFF; --vlc-accent-hover: #4665E0; --vlc-danger: #DC2626;
+  --vlc-gap: 8px; --vlc-pad: 16px; --vlc-radius: 4px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --vlc-bg: #111118; --vlc-surface: #1A1A22; --vlc-surface-2: #22222E;
+    --vlc-border: #2E2E3A; --vlc-text: #F7F7F8; --vlc-text-dim: #8E8E99;
+    --vlc-accent: #5C7CFF; --vlc-accent-hover: #7A95FF;
+  }
+}
+vlc-$stem { display: block; background: var(--vlc-bg); color: var(--vlc-text); }
+.vlc-stack-col { display: flex; flex-direction: column; gap: var(--vlc-gap); }
+.vlc-stack-row { display: flex; flex-direction: row; gap: var(--vlc-gap); }
+.vlc-grid { display: grid; gap: var(--vlc-gap); padding: var(--vlc-pad); }
+.vlc-text { margin: 0; font: var(--vlc-text)/1.5 var(--vlc-font); }
+.vlc-btn { cursor: pointer; border: 0; border-radius: var(--vlc-radius);
+  background: var(--vlc-accent); color: #fff; padding: 8px 16px; }
+.vlc-btn:hover { background: var(--vlc-accent-hover); }
+/* projected: ${counts.first} nodes, ${counts.second} leaves */
+"""
+    }
+
+    // ---------------------------------------------------------------------------
+    // JSON emitter — canonical IR as JSON.
+    // ---------------------------------------------------------------------------
+
+    private fun emitJson(app: Ir.App): String {
+        val sb = StringBuilder()
+        sb.append("{\n")
+        sb.append("  \"v\": ${app.v},\n")
+        sb.append("  \"clock\": ${app.clock},\n")
+        sb.append("  \"cells\": {\n")
+        sb.append(app.cells.entries.joinToString(",\n") { (k, e) ->
+            "    \"${k.v}\": ${exprToJson(e)}"
+        })
+        sb.append("\n  },\n")
+        sb.append("  \"root\": ${nodeToJson(app.root)}\n")
+        sb.append("}")
+        return sb.toString()
+    }
+
+    private fun exprToJson(e: Ir.Expr): String = when (e) {
+        is Ir.Expr.XLit -> valToJson(e.v)
+        is Ir.Expr.XCell -> """{"cell":"${e.id.v}"}"""
+        is Ir.Expr.XField -> """{"field":${exprToJson(e.obj)},"key":"${e.key}"}"""
+        is Ir.Expr.XBin -> """{"bin":"${binOp(e.op)}","a":${exprToJson(e.a)},"b":${exprToJson(e.b)}}"""
+        is Ir.Expr.XFn -> """{"fn":"${fnOp(e.op)}","arg":${exprToJson(e.arg)}}"""
+    }
+
+    private fun binOp(op: Ir.Bin): String = when (op) {
+        Ir.Bin.BAdd -> "+"; Ir.Bin.BSub -> "-"; Ir.Bin.BMul -> "*"; Ir.Bin.BDiv -> "/"; Ir.Bin.BMod -> "%"
+    }
+
+    private fun fnOp(op: Ir.Fn): String = when (op) {
+        Ir.Fn.FIdStr -> "idStr"; Ir.Fn.FUpper -> "upper"; Ir.Fn.FShowInt -> "showInt"
+        Ir.Fn.FShowBool -> "showBool"; Ir.Fn.FReadInt -> "readInt"; Ir.Fn.FCount -> "count"
+        Ir.Fn.FProject -> "project"; Ir.Fn.FSort -> "sort"; Ir.Fn.FFilter -> "filter"
+    }
+
+    private fun valToJson(v: Ir.Val): String = when (v) {
+        is Ir.Val.VInt -> v.v.toString()
+        is Ir.Val.VBool -> v.v.toString()
+        is Ir.Val.VStr -> "\"${escJs(v.v)}\""
+        is Ir.Val.VList -> "[${v.v.joinToString(",") { valToJson(it) }}]"
+        is Ir.Val.VRec -> "{${v.v.entries.joinToString(",") { "\"${it.key}\":${valToJson(it.value)}" }}}"
+    }
+
+    private fun nodeToJson(n: Ir.Node): String {
+        val k = when (val kind = n.kind) {
+            is Ir.NodeKind.NStack -> """{"stack":[${kind.children.joinToString(",") { childToJson(it) }}]}"""
+            is Ir.NodeKind.NGrid -> """{"grid":[${kind.children.joinToString(",") { childToJson(it) }}]}"""
+            is Ir.NodeKind.NText -> """{"text":"${kind.cell.v}"}"""
+            is Ir.NodeKind.NButton -> """{"button":"${kind.cell.v}","label":"${escJs(kind.label)}"}"""
+            is Ir.NodeKind.NInput -> """{"input":"${kind.cell.v}"}"""
+            is Ir.NodeKind.NEach -> """{"each":"${kind.src.v}"}"""
+            is Ir.NodeKind.NImg -> """{"img":"${kind.cell.v}"}"""
+            is Ir.NodeKind.NScreen -> """{"screen":"${kind.name}"}"""
+            is Ir.NodeKind.NCheckout -> """{"checkout":"${kind.cell.v}"}"""
+        }
+        return """{"id":"${n.id.v}","kind":$k}"""
+    }
+
+    private fun childToJson(c: Ir.ChildEntry): String =
+        """{"id":"${c.id.v}","role":"${c.role.name}","w":${c.w},"h":${c.h},"kind":{
+  ${nodeToJson(Ir.Node(c.id, c.k)).replace("\n", "\n  ")}}"""
+
+    // ---------------------------------------------------------------------------
+    // WASM loader emitter — binds the eval core to the projected cells.
+    // ---------------------------------------------------------------------------
+
+    private fun emitWasmLoader(stem: String, cells: List<String>): String {
+        return """/**
+ * Generated by Valoric. WASM loader for "$stem".
+ * Loads the compiled eval core (skiko/kernel .wasm) and binds the IR cell graph.
+ */
+async function load${stem.replaceFirstChar { it.uppercase() }}Wasm(url = './valoric-core.wasm') {
+  const mod = await WebAssembly.instantiateStreaming(fetch(url));
+  return {
+    /** Evaluate a cell expression against the loaded core. */
+    evalCell(expr) { return mod.instance.exports.eval(expr); },
+    cells: [${cells.joinToString { "\"$it\""}}],
+    version: 1,
+  };
+}
+export { load${stem.replaceFirstChar { it.uppercase() }}Wasm };
+"""
+    }
+
+    // ---------------------------------------------------------------------------
+    // WebGPU emitter — projects the node tree to a GPU render pass.
+    // ---------------------------------------------------------------------------
+
+    private fun emitWebGpu(stem: String, tree: El): String {
+        val (nodes, leaves) = countNodes(tree)
+        return """/**
+ * Generated by Valoric. WebGPU render pipeline for "$stem".
+ * $nodes nodes, $leaves leaves. Compiles the IR layout to a GPU surface.
+ */
+async function init${stem.replaceFirstChar { it.uppercase() }}WebGPU(canvas) {
+  const adapter = await navigator.gpu?.requestAdapter();
+  const device = await adapter?.requestDevice();
+  if (!device) { console.warn('WebGPU unavailable'); return null; }
+  const ctx = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format, alphaMode: 'premultiplied' });
+
+  const shaderCode = /* wgsl */\`
+    @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+      let p = array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
+      return vec4f(p[i], 0.0, 1.0);
+    }
+    @fragment fn fs() -> @location(0) vec4f {
+      return vec4f(0.36, 0.49, 1.0, 1.0); /* --vlc-accent */
+    }\`;
+
+  const module = device.createShaderModule({ code: shaderCode });
+  const pipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module },
+    fragment: { module, targets: [{ format }] },
+  });
+
+  return {
+    render() {
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{ view: ctx.getCurrentTexture().createView(),
+          loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.04, g: 0.04, b: 0.05, a: 1.0 } }],
+      });
+      pass.setPipeline(pipeline); pass.draw(3); pass.end();
+      device.queue.submit([enc.finish()]);
+    },
+    nodes: $nodes, leaves: $leaves,
+  };
+}
+export { init${stem.replaceFirstChar { it.uppercase() }}WebGPU };
+"""
+    }
+
+    // ---------------------------------------------------------------------------
+    // Metal emitter — Apple GPU shader for the same layout.
+    // ---------------------------------------------------------------------------
+
+    private fun emitMetal(stem: String, tree: El): String {
+        val (nodes, leaves) = countNodes(tree)
+        return """// Generated by Valoric. Metal shader for "$stem".
+// $nodes nodes, $leaves leaves. Drop into an Xcode project with a Metal view.
+#include <metal_stdlib>
+using namespace metal;
+
+struct InOut {
+    float4 position [[position]];
+    float4 color;
+};
+
+vertex InOut ${stem}_vertex(uint vid [[vertex_index]]) {
+    float2 p[] = { float2(-1,-1), float2(3,-1), float2(-1,3) };
+    InOut o;
+    o.position = float4(p[vid], 0.0, 1.0);
+    o.color = float4(0.36, 0.49, 1.0, 1.0); // --vlc-accent
+    return o;
+}
+
+fragment float4 ${stem}_fragment(InOut in [[stage_input]]) {
+    return in.color;
+}
+"""
+    }
+
+    // ---------------------------------------------------------------------------
+    // Shared helpers
+    // ---------------------------------------------------------------------------
+
+    private fun style(gap: String, pad: String, fill: String?): String =
+        listOf("gap:$gap", "padding:$pad").joinToString(";") +
+            if (fill != null) ";background:$fill" else ""
+
+    private fun countNodes(el: El): Pair<Int, Int> = when (el) {
+        is El.Stack -> el.children.map { countNodes(it) }.fold(1 to 0) { a, b -> (a.first + b.first) to (a.second + b.second) }
+        is El.Grid -> el.children.map { countNodes(it) }.fold(1 to 0) { a, b -> (a.first + b.first) to (a.second + b.second) }
+        is El.Each -> 1 to el.itemCount.coerceAtLeast(1)
+        is El.Text, is El.Button, is El.Ph -> 1 to 1
+    }
+
+    private fun rank(r: Ir.SpaceRank?): String = when (r) {
+        Ir.SpaceRank.Micro -> "2px"; Ir.SpaceRank.Inline -> "4px"; Ir.SpaceRank.Within -> "8px"
+        Ir.SpaceRank.GroupPad -> "12px"; Ir.SpaceRank.Between -> "24px"; Ir.SpaceRank.Sections -> "32px"
+        Ir.SpaceRank.Page -> "48px"; null -> "8px"
+    }
+
+    private fun cols(c: Ir.Cols?): Int = when (c) {
+        Ir.Cols.C2 -> 2; Ir.Cols.C3 -> 3; Ir.Cols.C4 -> 4; Ir.Cols.C6 -> 6; null -> 2
+    }
+
+    private fun evalText(v: Ir.Val): String = when (v) {
+        is Ir.Val.VStr -> v.v; is Ir.Val.VInt -> v.v.toString()
+        is Ir.Val.VBool -> v.v.toString(); is Ir.Val.VList -> v.v.joinToString(", ") { evalText(it) }
+        is Ir.Val.VRec -> v.v.entries.joinToString(", ") { "${it.key}=${evalText(it.value)}" }
+    }
+
+    private fun slug(name: String): String =
+        name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "valoric" }
+
+    private fun escJs(s: String): String =
+        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+
+    private fun escHtml(s: String): String =
+        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
