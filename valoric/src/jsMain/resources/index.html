@@ -3,30 +3,189 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>valoric</title>
+    <title>Valoric — Interface Compiler Studio</title>
+    <meta name="description" content="Valoric turns conversation into portable interface systems for design, content, motion, and multiple runtime targets.">
+    <meta name="keywords" content="visual builder, document editor, design tool, generative UI">
+    <meta name="author" content="Valoric">
+    <meta name="theme-color" content="#5C7CFF">
+
+    <!-- Open Graph -->
+    <meta property="og:title" content="Valoric — Interface Compiler Studio">
+    <meta property="og:description" content="Turn conversation into portable interface systems for design, content, motion, and multiple runtime targets.">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Valoric">
+
+    <!-- Twitter -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Valoric — Visual Document Builder">
+    <meta name="twitter:description" content="Point, wire, and describe motion over one typed document.">
+
+    <!-- JSON-LD structured data -->
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Valoric",
+        "description": "Visual document builder with a typed document model. Point, wire, and describe motion over one document.",
+        "applicationCategory": "DesignApplication",
+        "operatingSystem": "Any"
+    }
+    </script>
+
     <style>
+        /* === Design tokens from ds/tokens.json === */
+        :root {
+            /* Colors - light theme */
+            --bg: #FFFFFF;
+            --surface: #F7F7F8;
+            --surface-2: #E5E5E8;
+            --border: #D4D4D9;
+            --border-strong: #C2C2CC;
+            --text: #111118;
+            --text-dim: #575766;
+            --text-faint: #8E8E99;
+            --accent: #5C7CFF;
+            --accent-hover: #4665E0;
+            --accent-pressed: #3650B8;
+            --danger: #DC2626;
+
+            /* Typography */
+            --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            --font-mono: "SF Mono", "Fira Code", "Fira Mono", "Roboto Mono", monospace;
+            --text-display: 28px;
+            --text-title: 20px;
+            --text-heading: 15px;
+            --text-body: 13px;
+            --text-label: 12px;
+            --text-caption: 11px;
+            --lh-display: 36px;
+            --lh-title: 28px;
+            --lh-heading: 22px;
+            --lh-body: 18px;
+            --lh-label: 16px;
+            --lh-caption: 14px;
+
+            /* Spacing */
+            --sp-2: 2px;
+            --sp-4: 4px;
+            --sp-8: 8px;
+            --sp-12: 12px;
+            --sp-16: 16px;
+            --sp-24: 24px;
+            --sp-32: 32px;
+            --sp-48: 48px;
+            --sp-64: 64px;
+
+            /* Radii */
+            --radius-control: 2px;
+            --radius-card: 4px;
+            --radius-panel: 6px;
+            --radius-dialog: 8px;
+            --radius-pill: 999px;
+
+            /* Motion */
+            --motion-instant: 0ms;
+            --motion-fast: 90ms;
+            --motion-base: 150ms;
+            --motion-slow: 240ms;
+            --motion-deliberate: 360ms;
+        }
+
+        /* Dark theme */
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #111118;
+                --surface: #1A1A22;
+                --surface-2: #22222E;
+                --border: #2E2E3A;
+                --border-strong: #3A3A4A;
+                --text: #F7F7F8;
+                --text-dim: #8E8E99;
+                --text-faint: #575766;
+                --accent: #5C7CFF;
+                --accent-hover: #7A95FF;
+                --accent-pressed: #99AEFF;
+                --danger: #EF4444;
+            }
+        }
+
+        * { box-sizing: border-box; }
+
         html, body {
             margin: 0;
             padding: 0;
             width: 100%;
             height: 100%;
+            font-family: var(--font-family);
+            font-size: var(--text-body);
+            line-height: var(--lh-body);
+            color: var(--text);
+            background-color: var(--bg);
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
         }
+
         #ComposeTarget {
             width: 100%;
             height: 100%;
-            display: block;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Loading state */
+        .loading {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            height: 100%;
+            font-family: var(--font-family);
+            font-size: var(--text-label);
+            color: var(--text-dim);
+            background: var(--bg);
+        }
+
+        /* Error state */
+        .error {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            height: 100%;
+            font-family: var(--font-family);
+            font-size: var(--text-body);
+            color: var(--danger);
+            background: var(--bg);
+            padding: var(--sp-24);
+            text-align: center;
+        }
+
+        /* NoScript */
+        .noscript {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            height: 100%;
+            font-family: var(--font-family);
+            font-size: var(--text-body);
+            color: var(--text);
+            background: var(--bg);
+            padding: var(--sp-24);
+            text-align: center;
         }
     </style>
+
+    <noscript>
+        <div class="noscript">
+            <p>Valoric requires JavaScript to run. Please enable JavaScript in your browser settings.</p>
+        </div>
+    </noscript>
 </head>
 <body>
-    <canvas id="ComposeTarget"></canvas>
-    <script src="skiko.js"></script>
-    <script>
-        onWasmReady(function () {
-            var s = document.createElement('script');
-            s.src = 'valoric.js';
-            document.body.appendChild(s);
-        });
-    </script>
+    <div id="ComposeTarget">
+        <div class="loading">Loading Valoric…</div>
+    </div>
+    <script src="valoric.js"></script>
 </body>
 </html>

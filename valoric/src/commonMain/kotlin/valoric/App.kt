@@ -1,72 +1,28 @@
 package valoric
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
-import valoric.sample.SampleApp
-import valoric.ui.checkpoint.Checkpoint
-import valoric.ui.components.VChip
-import valoric.ui.loop.LaunchLoop
-import valoric.ui.theme.LocalPalette
+import valoric.tea.TeaRender
+import valoric.tea.ValoricApp
+import valoric.ui.shell.ValoricShell
 import valoric.ui.theme.ValoricThemeDefault
-import valoric.ui.workspace.Workspace
 
 /**
- * Root shell. Hosts the parametric [ValoricThemeDefault] and routes between the three
- * systems. The nav rail is the top-level doorway picker (Loop / Checkpoint / Workspace);
- * the active system fills the rest. Because the theme wraps everything, flipping the
- * palette re-skins all three systems at once — target-agnostic, runtime-switchable.
+ * The Valoric TEA shell — a pure composable that can be hosted by any entry
+ * point. The JS target hosts it via `renderComposable` in [main]; iOS hosts
+ * it via `ComposeUIViewController`. The shell itself is a pure TEA loop:
+ *
+ *   dispatch(msg) ──▶ update(model, msg) ──▶ new model ──▶ view(model, dispatch)
+ *
+ * The only "side effect" is the generation lifecycle in [ValoricShell], which
+ * runs the prompt compiler when the user sends a message. Everything else is
+ * deterministic, replayable, inspectable.
  */
-enum class System { Loop, Checkpoint, Workspace }
-
 @Composable
-fun ValoricApp() {
+fun ValoricTEA() {
     ValoricThemeDefault {
-        var system by remember { mutableStateOf(System.Workspace) }
-        val app = remember { SampleApp.build() }
-
-        Row(Modifier.fillMaxSize()) {
-            NavRail(system) { system = it }
-            Box(Modifier.fillMaxHeight().weight(1f)) {
-                when (system) {
-                    System.Loop -> LaunchLoop()
-                    System.Checkpoint -> Checkpoint()
-                    System.Workspace -> Workspace(app)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NavRail(current: System, onPick: (System) -> Unit) {
-    val p = LocalPalette.current
-    Column(
-        Modifier.width(120.dp).fillMaxHeight().background(p.colors.surface).padding(p.spacing.s12),
-        verticalArrangement = Arrangement.spacedBy(p.spacing.s8),
-    ) {
-        Text("VALORIC", color = p.colors.text, style = p.type.caption.copy(fontFamily = FontFamily.Monospace))
-        Spacer(Modifier.height(p.spacing.s8))
-        System.entries.forEach { s -> VChip(s.name, active = s == current, onClick = { onPick(s) }) }
-        Spacer(Modifier.weight(1f))
-        Text("shell", color = p.colors.textFaint, style = p.type.caption)
+        TeaRender(
+            app = ValoricApp,
+            view = { model, dispatch -> ValoricShell(model, dispatch) },
+        )
     }
 }
