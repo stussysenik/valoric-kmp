@@ -18,11 +18,16 @@ import valoric.ui.theme.ValoricThemeDefault
  * deterministic, replayable, inspectable.
  */
 @Composable
-fun ValoricTEA() {
+fun ValoricTEA(
+    initialModel: tea.ValoricModel? = null,
+    afterUpdate: ((tea.ValoricModel) -> Unit)? = null,
+) {
     ValoricThemeDefault {
         TeaRender(
             app = ValoricApp,
             view = { model, dispatch -> ValoricShell(model, dispatch) },
+            initialModel = initialModel,
+            afterUpdate = afterUpdate,
         )
     }
 }

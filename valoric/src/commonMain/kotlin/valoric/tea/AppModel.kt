@@ -42,6 +42,9 @@ data class ChatModel(
     val input: String = "",
     val isGenerating: Boolean = false,
     val streamingText: String = "",
+    val pipelineStage: String = "",
+    val pipelineDetail: String = "",
+    val generatedFiles: List<valoric.kernel.project.GeneratedFile> = emptyList(),
 )
 
 data class ChatMessage(

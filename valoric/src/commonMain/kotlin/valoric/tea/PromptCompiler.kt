@@ -38,6 +38,17 @@ object PromptCompiler {
 
     data class Result(val app: Ir.App, val summary: String)
 
+    /** Build IR from a structured intent. Used by the LLM parser. */
+    fun buildFromIntent(intent: Intent): Ir.App = when (intent) {
+        is Intent.Landing -> buildLanding(intent)
+        is Intent.Dashboard -> buildDashboard(intent)
+        is Intent.Product -> buildProduct(intent)
+        is Intent.Pricing -> buildPricing(intent)
+        is Intent.Counter -> buildCounter(intent)
+        is Intent.Profile -> buildProfile(intent)
+        is Intent.Grid -> buildFeatureGrid(intent)
+    }
+
     // --- Intent ADT ---------------------------------------------------------
 
     sealed class Intent {
@@ -52,7 +63,7 @@ object PromptCompiler {
 
     // --- Parser -------------------------------------------------------------
 
-    private fun parseIntent(raw: String, original: String): Intent {
+    fun parseIntent(raw: String, original: String): Intent {
         // Product page
         if (raw.contains("product") && (raw.contains("price") || raw.contains("pricing"))) {
             return Intent.Product(

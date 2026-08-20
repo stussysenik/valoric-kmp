@@ -1,0 +1,8 @@
+{
+  "timestamp": "2026-08-14T07:00:00+02:00",
+  "intent": "Build the multi-target projection engine + Export surface (IR -> Lit/nanostore/CSS/JS/WebGPU/Metal/WASM).",
+  "tool": "Compose Multiplatform / Kotlin JS",
+  "rationale": "GUI+kernel+TEA already existed; the missing seam was projection from canonical IR to the distributable targets the product sells. Pure, deterministic, unit-tested.",
+  "result_code": 0,
+  "tests": { "total": 15, "failures": 0 }
+}

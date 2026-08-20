@@ -23,6 +23,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import valoric.ai.AiEvent
+import valoric.ai.AiRuntime
+import valoric.ai.createAiClient
+import valoric.kernel.project.Target
 import valoric.tea.DiffModel
 import valoric.tea.GenerationStage
 import valoric.tea.Msg
@@ -79,20 +83,29 @@ fun ValoricShell(model: ValoricModel, dispatch: (Msg) -> Unit) {
     }
 
     // ---- Generation lifecycle ----
-    // When the user sends a prompt (isGenerating=true), run the compiler and
-    // stream the result. This is the only "side effect" in the shell — everything
-    // else is pure TEA.
+    // When the user sends a prompt (isGenerating=true), run the AI generation
+    // pipeline and stream the events. This is the only "side effect" in the
+    // shell — everything else is pure TEA. The pipeline uses the Cerebras API
+    // when a key is available, falling back to the deterministic compiler.
     LaunchedEffect(model.chat.isGenerating, model.generation.lastPrompt) {
         if (model.chat.isGenerating && model.generation.lastPrompt.isNotEmpty()) {
-            dispatch(Msg.ChatStream("Compiling IR from prompt…\n"))
-            delay(300)
             val prompt = model.generation.lastPrompt
-            val result = PromptCompiler.compile(prompt)
-            dispatch(Msg.ChatStream("Generated ${result.app.cells.size} cells, validating…\n"))
-            delay(200)
-            dispatch(Msg.ChatStream(result.summary))
-            delay(100)
-            dispatch(Msg.ChatDone(result.app, result.summary))
+            val runtime = AiRuntime(createAiClient())
+            runtime.generate(
+                prompt = prompt,
+                targets = model.export.targets.ifEmpty { Target.COMBOS.getValue("web") },
+                name = "valoric",
+            ).collect { event ->
+                when (event) {
+                    is AiEvent.Token -> dispatch(Msg.AiStream(event.text))
+                    is AiEvent.Stage -> dispatch(Msg.AiStage(event.name, event.detail))
+                    is AiEvent.LlmComplete -> Unit // LLM done — parser takes over
+                    is AiEvent.IrComplete -> Unit // IR done — projector takes over
+                    is AiEvent.ProjectionComplete -> Unit // files ready
+                    is AiEvent.Done -> dispatch(Msg.AiComplete(event.app, event.files, event.summary))
+                    is AiEvent.Error -> dispatch(Msg.AiError(event.message))
+                }
+            }
         }
     }
 }

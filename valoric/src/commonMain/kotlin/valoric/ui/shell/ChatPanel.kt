@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import valoric.tea.ChatMessage
 import valoric.tea.ChatRole
 import valoric.tea.Msg
+import valoric.tea.Section
 import valoric.tea.ValoricModel
 import valoric.ui.components.ButtonLevel
 import valoric.ui.components.LabelRole
@@ -41,6 +42,7 @@ import valoric.ui.components.VButton
 import valoric.ui.components.VChip
 import valoric.ui.components.VLabel
 import valoric.ui.theme.LocalPalette
+import valoric.kernel.project.Target
 
 /** The studio control room: conversation in the middle, compiler intent on the right. */
 @Composable
@@ -63,7 +65,8 @@ fun ChatPanel(model: ValoricModel, dispatch: (Msg) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(p.spacing.s16),
                 ) {
                     items(model.chat.messages, key = { it.id }) { MessageRow(it, dispatch) }
-                    if (model.chat.isGenerating && model.chat.streamingText.isNotEmpty()) item { StreamingRow(model.chat.streamingText) }
+                    if (model.chat.isGenerating && model.chat.streamingText.isNotEmpty()) item { StreamingRow(model.chat.streamingText, model.chat.pipelineStage, model.chat.pipelineDetail) }
+                    if (model.chat.isGenerating && model.chat.generatedFiles.isNotEmpty()) item { GeneratedFilesRow(model.chat.generatedFiles, dispatch) }
                 }
                 ComposerRow(model.chat.input, model.chat.isGenerating, dispatch)
             }
@@ -158,12 +161,54 @@ private fun MessageRow(msg: ChatMessage, dispatch: (Msg) -> Unit) {
 }
 
 @Composable
-private fun StreamingRow(text: String) {
+private fun StreamingRow(text: String, stage: String, detail: String) {
     val p = LocalPalette.current
     Column {
         Text("valoric", color = p.colors.textFaint, style = p.type.caption.copy(fontFamily = FontFamily.Monospace))
         Spacer(Modifier.height(p.spacing.s4))
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(p.radii.card)).background(p.colors.surface).padding(p.spacing.s12)) { Text(text, color = p.colors.text, style = p.type.body) }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(p.radii.card)).background(p.colors.surface).padding(p.spacing.s12)) {
+            if (stage.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(p.spacing.s8)) {
+                    Box(Modifier.size(6.dp).clip(RoundedCornerShape(p.radii.pill)).background(p.colors.accent))
+                    Text(stageIcon(stage) + " " + detail, color = p.colors.accent, style = p.type.caption.copy(fontFamily = FontFamily.Monospace))
+                }
+                Spacer(Modifier.height(p.spacing.s8))
+            }
+            Text(text, color = p.colors.text, style = p.type.body)
+        }
+    }
+}
+
+private fun stageIcon(stage: String): String = when (stage) {
+    "parse" -> "◎"
+    "compile" -> "◉"
+    "project" -> "◆"
+    else -> "●"
+}
+
+@Composable
+private fun GeneratedFilesRow(files: List<valoric.kernel.project.GeneratedFile>, dispatch: (Msg) -> Unit) {
+    val p = LocalPalette.current
+    if (files.isEmpty()) return
+    Column {
+        Spacer(Modifier.height(p.spacing.s8))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(p.spacing.s8)) {
+            Text("▣", color = p.colors.accent, style = p.type.body)
+            Text("${files.size} files generated", color = p.colors.text, style = p.type.label)
+        }
+        Spacer(Modifier.height(p.spacing.s4))
+        files.groupBy { it.target.seam }.forEach { (seam, seamFiles) ->
+            Row(horizontalArrangement = Arrangement.spacedBy(p.spacing.s4), verticalAlignment = Alignment.CenterVertically) {
+                Text(seam, color = p.colors.textFaint, style = p.type.caption.copy(fontFamily = FontFamily.Monospace))
+                seamFiles.forEach { file ->
+                    Box(Modifier.clip(RoundedCornerShape(p.radii.control)).background(p.colors.surface2).padding(horizontal = p.spacing.s4, vertical = p.spacing.s2)) {
+                        Text(file.target.ext, color = p.colors.textDim, style = p.type.caption.copy(fontFamily = FontFamily.Monospace))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(p.spacing.s8))
+        VButton("Open in workspace", onClick = { dispatch(Msg.Navigate(Section.Export)) })
     }
 }
 
@@ -172,15 +217,19 @@ private fun ComposerRow(input: String, isGenerating: Boolean, dispatch: (Msg) ->
     val p = LocalPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(p.spacing.s8)) {
         Row(horizontalArrangement = Arrangement.spacedBy(p.spacing.s8)) {
-            listOf("design a landing page", "add motion", "make it responsive").forEach { suggestion ->
+            listOf("design a landing page", "build a dashboard", "create a pricing page").forEach { suggestion ->
                 VChip(suggestion, active = false, onClick = { dispatch(Msg.ChatInput(suggestion)) })
             }
         }
         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(p.radii.panel)).background(p.colors.surface).border(Dp.Hairline, p.colors.borderStrong, RoundedCornerShape(p.radii.panel)).padding(p.spacing.s12)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(p.spacing.s8)) {
-                BasicTextField(value = input, onValueChange = { dispatch(Msg.ChatInput(it)) }, modifier = Modifier.weight(1f), textStyle = p.type.body.copy(color = p.colors.text), cursorBrush = SolidColor(p.colors.accent), enabled = !isGenerating, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { dispatch(Msg.ChatSend) }), decorationBox = { inner -> Box { if (input.isEmpty()) Text("Describe a surface, a system, or a motion…", color = p.colors.textFaint, style = p.type.body); inner() } })
+                BasicTextField(value = input, onValueChange = { dispatch(Msg.ChatInput(it)) }, modifier = Modifier.weight(1f), textStyle = p.type.body.copy(color = p.colors.text), cursorBrush = SolidColor(p.colors.accent), enabled = !isGenerating, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { dispatch(Msg.ChatSend) }), decorationBox = { inner -> Box { if (input.isEmpty()) Text("Describe an app — the AI compiles it to a typed document.", color = p.colors.textFaint, style = p.type.body); inner() } })
                 VButton(if (isGenerating) "···" else "Compile", onClick = { dispatch(Msg.ChatSend) }, enabled = !isGenerating && input.isNotBlank(), level = ButtonLevel.Primary)
             }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(p.spacing.s8)) {
+            VChip("API Key", active = false, onClick = { dispatch(Msg.OpenKeySettings) })
+            Text("Cerebras powers real-time LLM generation. Without a key, Valoric uses its built-in compiler.", color = p.colors.textFaint, style = p.type.caption)
         }
     }
 }

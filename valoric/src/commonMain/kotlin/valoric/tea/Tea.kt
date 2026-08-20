@@ -37,8 +37,14 @@ interface TeaApp<Model, Msg> {
 fun <Model, Msg> TeaRender(
     app: TeaApp<Model, Msg>,
     view: @Composable (Model, (Msg) -> Unit) -> Unit,
+    initialModel: Model? = null,
+    afterUpdate: ((Model) -> Unit)? = null,
 ) {
-    var model by remember { mutableStateOf(app.initial) }
-    val dispatch: (Msg) -> Unit = { msg -> model = app.update(model, msg) }
+    var model by remember { mutableStateOf(initialModel ?: app.initial) }
+    val dispatch: (Msg) -> Unit = { msg ->
+        val newModel = app.update(model, msg)
+        model = newModel
+        afterUpdate?.invoke(newModel)
+    }
     view(model, dispatch)
 }

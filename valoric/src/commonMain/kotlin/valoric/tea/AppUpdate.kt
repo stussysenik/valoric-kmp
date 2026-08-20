@@ -42,6 +42,12 @@ object AppUpdate {
         is Msg.ToggleTarget -> onToggleTarget(model, msg.target)
         is Msg.RunExport -> onRunExport(model)
         is Msg.PreviewFile -> model.copy(export = model.export.copy(activePath = msg.path))
+        is Msg.AiStream -> onAiStream(model, msg.text)
+        is Msg.AiStage -> onAiStage(model, msg.name, msg.detail)
+        is Msg.AiComplete -> onAiComplete(model, msg.app, msg.files, msg.summary)
+        is Msg.AiError -> onAiError(model, msg.message)
+        is Msg.AiStreamClear -> model.copy(chat = model.chat.copy(streamingText = ""))
+        is Msg.OpenKeySettings -> onOpenKeySettings(model)
     }
 
     // --- Chat ---------------------------------------------------------------
@@ -61,6 +67,9 @@ object AppUpdate {
                 input = "",
                 isGenerating = true,
                 streamingText = "",
+                pipelineStage = "",
+                pipelineDetail = "",
+                generatedFiles = emptyList(),
             ),
             generation = model.generation.copy(
                 stage = GenerationStage.Parsing,
@@ -87,6 +96,66 @@ object AppUpdate {
                 streamingText = "",
             ),
             generation = model.generation.copy(stage = if (doc != null) GenerationStage.Done else GenerationStage.Idle),
+        )
+    }
+
+    // --- AI pipeline events ------------------------------------------------
+
+    private fun onAiStream(model: ValoricModel, chunk: String): ValoricModel =
+        model.copy(chat = model.chat.copy(streamingText = model.chat.streamingText + chunk))
+
+    private fun onAiStage(model: ValoricModel, name: String, detail: String): ValoricModel =
+        model.copy(chat = model.chat.copy(pipelineStage = name, pipelineDetail = detail))
+
+    private fun onAiComplete(model: ValoricModel, app: Ir.App, files: List<GeneratedFile>, summary: String): ValoricModel {
+        val assistMsg = ChatMessage(
+            id = "a${model.chat.messages.size}",
+            role = ChatRole.Assistant,
+            content = summary,
+            timestamp = model.documents.size.toLong() * 1000L + model.chat.messages.size,
+            generatedDoc = app,
+        )
+        return model.copy(
+            chat = model.chat.copy(
+                messages = model.chat.messages + assistMsg,
+                isGenerating = false,
+                streamingText = "",
+                pipelineStage = "",
+                pipelineDetail = "",
+                generatedFiles = files,
+            ),
+            generation = model.generation.copy(stage = GenerationStage.Done),
+        )
+    }
+
+    private fun onAiError(model: ValoricModel, message: String): ValoricModel {
+        val errorMsg = ChatMessage(
+            id = "e${model.chat.messages.size}",
+            role = ChatRole.Assistant,
+            content = "⚠ $message",
+            timestamp = model.documents.size.toLong() * 1000L + model.chat.messages.size,
+        )
+        return model.copy(
+            chat = model.chat.copy(
+                messages = model.chat.messages + errorMsg,
+                isGenerating = false,
+                streamingText = "",
+                pipelineStage = "",
+                pipelineDetail = "",
+            ),
+        )
+    }
+
+    private fun onOpenKeySettings(model: ValoricModel): ValoricModel {
+        val infoMsg = ChatMessage(
+            id = "k${model.chat.messages.size}",
+            role = ChatRole.Assistant,
+            content = "Set your Cerebras API key in DevTools: localStorage.cerebras_api_key = \"...\"\n" +
+                "Get a key at cloud.cerebras.ai. Without one, Valoric uses its built-in compiler.",
+            timestamp = model.documents.size.toLong() * 1000L + model.chat.messages.size,
+        )
+        return model.copy(
+            chat = model.chat.copy(messages = model.chat.messages + infoMsg),
         )
     }
 

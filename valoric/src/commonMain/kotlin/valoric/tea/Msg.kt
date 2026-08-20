@@ -29,4 +29,28 @@ sealed class Msg {
     data class ToggleTarget(val target: Target) : Msg()
     data object RunExport : Msg()
     data class PreviewFile(val path: String) : Msg()
+
+    // --- AI pipeline events ------------------------------------------------
+
+    /** A streaming text token from the AI generation pipeline. */
+    data class AiStream(val text: String) : Msg()
+
+    /** A pipeline stage transition (parse → compile → project). */
+    data class AiStage(val name: String, val detail: String) : Msg()
+
+    /** The full AI pipeline produced a document + projected files. */
+    data class AiComplete(
+        val app: valoric.kernel.ir.Ir.App,
+        val files: List<valoric.kernel.project.GeneratedFile>,
+        val summary: String,
+    ) : Msg()
+
+    /** The AI pipeline failed. */
+    data class AiError(val message: String) : Msg()
+
+    /** Clear the streaming buffer (before a new generation starts). */
+    data object AiStreamClear : Msg()
+
+    /** Open the API key settings dialog. */
+    data object OpenKeySettings : Msg()
 }
